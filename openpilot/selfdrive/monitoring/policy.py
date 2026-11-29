@@ -319,6 +319,10 @@ class DriverMonitoring:
     self.alert_level = AlertLevel.none
     self.driver_interacting = driver_engaged
 
+    if self.disable_forced_disengage:
+      self._reset_awareness()
+      return
+
     alert_3_exhausted = self.alert_3_cnt >= self.settings._MAX_ALERT_3 or self.no_response_cnt >= self.settings._MAX_NO_RESPONSE
     if alert_3_exhausted and not self.disable_timeout:
       if not self.lockout_active:
