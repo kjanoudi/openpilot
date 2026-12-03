@@ -9,6 +9,7 @@ from openpilot.starpilot.lateral.hkg_torque_policy import HKGShapedTorquePolicy,
 PALISADE_CARS = frozenset((CAR.HYUNDAI_PALISADE, CAR.HYUNDAI_PALISADE_2023,))
 FRICTION_TAPER_ACCEL = (.08, .30)
 MID_SPEED_TAPER_MPS = tuple(mph * CV.MPH_TO_MS for mph in (20., 30., 40., 50.))
+HDAII_FRICTION_MULT = 0.8
 
 
 def supported_cp(cp):
@@ -30,8 +31,10 @@ class PalisadeTorquePolicy(HKGShapedTorquePolicy):
 
   def friction(self, setpoint, jerk, speed):
     taper = shaping.get_palisade_center_taper_scale(setpoint, speed)
-    return (shaping.get_palisade_friction_threshold(speed, setpoint, jerk),
-            1.0 + (shaping.get_palisade_friction_scale(speed, setpoint, jerk) - 1.0) * taper)
+    scale = 1.0 + (shaping.get_palisade_friction_scale(speed, setpoint, jerk) - 1.0) * taper
+    if self.taper_center_friction:
+      scale *= HDAII_FRICTION_MULT
+    return shaping.get_palisade_friction_threshold(speed, setpoint, jerk), scale
 
   def shape_friction_compensation(self, value, setpoint):
     if not self.taper_center_friction:
