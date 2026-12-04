@@ -95,7 +95,7 @@ def test_actual_selected_controller_output_and_inactive_recovery(topology):
 
 
 @pytest.mark.parametrize('direction', [-1, 1])
-def test_hdaii_friction_compensation(direction):
+def test_hdaii_friction_taper_preserves_compensation_in_turns(direction):
   cp = topology_params('hdaii')
   ci = interfaces[cp.carFingerprint](cp)
   candidate = LatControlTorque(cp.as_reader(), ci, .01)
@@ -104,7 +104,7 @@ def test_hdaii_friction_compensation(direction):
   vm = VehicleModel(cp)
   state = SimpleNamespace(vEgo=15., steeringAngleDeg=0., steeringPressed=False)
   parameters = log.VehicleParameters.new_message(angleOffsetDeg=0., roll=0.)
-  for acceleration, proportion in ((0.06, 0.), (0.19, 0.4), (0.45, 0.8)):
+  for acceleration, proportion in ((0.06, 0.), (0.19, 0.5), (0.45, 1.)):
     curvature = direction * acceleration / state.vEgo**2
     for controller in (candidate, baseline):
       for _ in range(300):
