@@ -357,7 +357,10 @@ class CarController(CarControllerBase):
       disengaging = self.blended_disengage_frame is not None and self.frame - self.blended_disengage_frame < 100
       icon = 2 if CC.enabled or CC.latActive else 3 if disengaging else 1
       if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
-        can_sends.append(hyundaican.create_blended_steering(self.packer, self.CAN, apply_torque, apply_steer_req, icon))
+        damping = 0
+        if self.CP.carFingerprint == CAR.HYUNDAI_PALISADE_2023:
+          damping = 50 if CS.out.vEgo < 29.0576 else 85
+        can_sends.append(hyundaican.create_blended_steering(self.packer, self.CAN, apply_torque, apply_steer_req, icon, damping))
         if _projection is not None:
           _projection.emit('hyundai.BLENDED_TORQUE', apply_torque, apply_steer_req, can_sends[-1])
         if self.blended_longitudinal is not None and self.blended_longitudinal.owner.active():

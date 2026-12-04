@@ -325,9 +325,9 @@ def create_lkas11_can_canfd_blended(packer, frame, CP, apply_steer, steer_req,
   return ret
 
 
-def create_blended_steering(packer, CAN, torque, requested, icon):
+def create_blended_steering(packer, CAN, torque, requested, icon, damping):
   values = {"LKA_MODE": 2, "LKA_ICON": icon, "TORQUE_REQUEST": torque,
-            "LKA_ASSIST": 0, "STEER_REQ": int(requested), "STEER_MODE": 0, "LKA_AVAILABLE": 0}
+            "LKA_ASSIST": 0, "STEER_REQ": int(requested), "STEER_MODE": 0, "LKA_AVAILABLE": 0, "DAMP_FACTOR": damping}
   return packer.make_can_msg("LKAS", CAN.ACAN, values)
 
 
