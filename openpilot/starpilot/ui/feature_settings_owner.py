@@ -1106,11 +1106,14 @@ class FeatureSettingsOwner:
       title = "Steering & Torque"
       rows.extend(FordBluePilotFeature(self).rows(parked))
       controller_row = self.controller.row()
+      cp = self.vehicle_params()
       if controller_row is not None:
         rows.append(controller_row)
+      elif cp is None:
+        rows.append(FeatureRow("", "Steering Controller", "Waiting for vehicle",
+                               reason="Connect to the vehicle and turn it on. Once it is identified, return here while parked."))
       rows.append(self.lane_changes.guidance_row(parked))
       from openpilot.starpilot.lateral.controller_selection import turn_assist_supported
-      cp = self.vehicle_params()
       if cp is not None and turn_assist_supported(cp):
         rows.append(self._turn_assist_row(configurable))
       if self._highway_smoothing_capability() is not None:
