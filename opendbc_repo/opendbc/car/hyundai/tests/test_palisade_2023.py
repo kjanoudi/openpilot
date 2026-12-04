@@ -48,15 +48,23 @@ def feed(ci, tick, *, main=True, cruise=1, display=0, gas=False, brake=False, to
 
 class TestPalisade2023(unittest.TestCase):
   def test_hda2_steering_calibration_and_transmitted_damping(self):
-    cp = params('hdaii')
-    self.assertAlmostEqual(cp.lateralTuning.torque.latAccelFactor, 2.32, places=5)
-    self.assertAlmostEqual(cp.lateralTuning.torque.friction, .1, places=5)
-    ci = CarInterface(cp)
-    for speed, expected in ((20., 50), (29.05, 50), (29.06, 85)):
-      ci.CS.out = structs.CarState(canValid=True, vEgo=speed)
-      _, messages = ci.apply(structs.CarControl(latActive=True).as_reader(), 1_200_000_000)
-      raw, = [data for address, data, bus in messages if address == 0x50 and bus == 0]
-      self.assertEqual(raw[8], expected)
+    from openpilot.starpilot.lateral.controller_selection import ControllerMode, prepare_controller, replace_mode
+    saved = None
+    for mode in (ControllerMode.BRYAN, ControllerMode.STANDARD, ControllerMode.STARPILOT):
+      cp = params('hdaii')
+      saved = replace_mode(saved, cp, mode)
+      prepare_controller(cp, saved)
+      bryan = mode == ControllerMode.BRYAN
+      self.assertAlmostEqual(cp.lateralTuning.torque.latAccelFactor, 2.32 if bryan else 2.5446425, places=5)
+      self.assertAlmostEqual(cp.lateralTuning.torque.friction, .1 if bryan else .13014246, places=5)
+      ci = CarInterface(cp)
+      for speed, expected in ((20., 50), (29.05, 50), (29.06, 85)):
+        ci.CS.out = structs.CarState(canValid=True, vEgo=speed)
+        _, messages = ci.apply(structs.CarControl(latActive=True).as_reader(), 1_200_000_000)
+        raw, = [data for address, data, bus in messages if address == 0x50 and bus == 0]
+        self.assertEqual(raw[8], expected if bryan else 0)
+    with self.assertRaises(ValueError):
+      replace_mode(None, params('hdai'), ControllerMode.BRYAN)
 
   def test_exact_topology_stock_cp_and_original_driver_limits(self):
     for topology, adas, hdaii in [('hdai', False, False), ('110', False, False), ('hdaii', False, True), ('hdai', True, True)]:

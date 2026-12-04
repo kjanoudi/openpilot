@@ -7,7 +7,7 @@ import math
 import json
 
 from openpilot.starpilot.lateral.controller_selection import (
-  DOCUMENT_KEY, LEARNING_OFF_KEY, MAX_DOCUMENT_BYTES, ControllerMode, policy_for, replace_mode, selection_from_bytes, torque_choice_cp,
+  DOCUMENT_KEY, LEARNING_OFF_KEY, MAX_DOCUMENT_BYTES, ControllerMode, bryan_supported, policy_for, replace_mode, selection_from_bytes, torque_choice_cp,
 )
 from openpilot.starpilot.lateral.learning_preferences import (
   KEY as LEARNING_PREFERENCES_KEY, MAX_BYTES as LEARNING_PREFERENCES_LIMIT, read_preference, replace_preference,
@@ -24,6 +24,8 @@ CHOICES = ('Stock Controller', 'StarPilot Controller')
 TORQUE_CHOICE = 'Torque Controller'
 MODES = dict(zip(CHOICES, (ControllerMode.STANDARD, ControllerMode.STARPILOT), strict=True))
 MODES[TORQUE_CHOICE] = ControllerMode.STANDARD
+BRYAN_CHOICE = 'Bryan HDA II'
+MODES[BRYAN_CHOICE] = ControllerMode.BRYAN
 TUNING_GUIDANCE = ("StarPilot's torque controller can provide higher low-speed steering accuracy, but may require additional tuning. " +
                    "Join the StarPilot Discord and open a tuning request: https://firestar.link/discord")
 SETUP_ACTION = 'torque_prepare_firestar'
@@ -182,13 +184,18 @@ class ControllerFeature:
     raw, readable = read_saved(self.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     selected = selection_from_bytes(CP, raw) if readable else None
     valid = readable and selected is not None and selected.source != 'invalid'
-    value = (TORQUE_CHOICE if selected.force_torque and selected.mode == ControllerMode.STANDARD else
+    value = (BRYAN_CHOICE if selected.mode == ControllerMode.BRYAN else
+             TORQUE_CHOICE if selected.force_torque and selected.mode == ControllerMode.STANDARD else
              CHOICES[0] if selected.mode == ControllerMode.STANDARD else CHOICES[1]) if valid else 'Invalid saved controller choice'
     choices = (CHOICES[0], TORQUE_CHOICE, CHOICES[1]) if steering_controller(CP) == 'pid' or valid and selected.force_torque else CHOICES
+    if bryan_supported(CP):
+      choices += (BRYAN_CHOICE,)
     learning, learning_readable = read_saved(self.params, LEARNING_OFF_KEY, 1)
     preference = read_preference(self.params, CP, legacy_snapshot=(learning, learning_readable))
     learning_valid = learning_readable and preference.valid
     allowed = valid and learning_valid and self.authority('preferences')
+    if bryan_supported(CP):
+      allowed = allowed and self.authority('parked_preferences')
     reason = ('Choose the steering controller for your next drive. ' + TUNING_GUIDANCE if valid and learning_valid else
               'Saved steering preferences are unreadable or invalid; no change was made.')
     return FeatureRow(DOCUMENT_KEY, 'Steering Controller', value, raw, choices if valid else (),
@@ -268,6 +275,7 @@ class ControllerFeature:
     def authorized() -> bool:
       current, readable = read_saved(self.params, LEARNING_OFF_KEY, 1)
       return (self.authority('preferences') and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              (not bryan_supported(CP) or self.authority('parked_preferences')) and
               self.capability() == request.capability and readable and current == learning and
               read_preference(self.params, CP, legacy_snapshot=(current, readable)).raw == preference.raw)
 

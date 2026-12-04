@@ -277,9 +277,6 @@ class CarInterface(CarInterfaceBase):
     ret.steerLimitTimer = 0.4
     if not (ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING):
       CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
-      if candidate == CAR.HYUNDAI_PALISADE_2023 and ret.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
-        ret.lateralTuning.torque.latAccelFactor = 2.32
-        ret.lateralTuning.torque.friction = 0.1
 
     if ret.flags & HyundaiFlags.ALT_LIMITS:
       ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.ALT_LIMITS.value

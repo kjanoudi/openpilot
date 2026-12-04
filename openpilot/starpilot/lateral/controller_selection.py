@@ -86,6 +86,13 @@ def generic_torque_supported(cp) -> bool:
 class ControllerMode(StrEnum):
   STANDARD = 'standard'
   STARPILOT = 'starpilot'
+  BRYAN = 'bryan_hdaii'
+
+
+def bryan_supported(cp):
+  from opendbc.car.hyundai.values import CAR, HyundaiFlags
+  return (cp.carFingerprint == CAR.HYUNDAI_PALISADE_2023 and bool(cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
+          and generic_torque_supported(cp))
 
 
 @dataclass(frozen=True)
@@ -120,6 +127,11 @@ def torque_choice_cp(cp):
 def prepare_controller(cp, raw):
   """Apply an explicit saved type before the interface and published CP exist."""
   selected = selection_from_bytes(cp, raw)
+  if selected.mode == ControllerMode.BRYAN:
+    tune = cp.lateralTuning.torque
+    tune.bryanHdaII = True
+    tune.latAccelFactor = 2.32
+    tune.friction = 0.1
   if selected.source != 'invalid' and selected.force_torque and cp.lateralTuning.which() == 'pid':
     prepared = torque_choice_cp(cp)
     if prepared is not None:
@@ -234,7 +246,7 @@ def parse_document(raw: bytes) -> dict:
     if (fingerprint not in KNOWN_POLICIES or not isinstance(choice, dict) or set(choice) not in ({'brand', 'mode'}, {'brand', 'mode', 'forceTorque'}) or
         ('forceTorque' in choice and type(choice['forceTorque']) is not bool) or
         choice['brand'] != KNOWN_POLICIES[fingerprint] or type(choice['mode']) is not str or
-        choice['mode'] not in (ControllerMode.STANDARD, ControllerMode.STARPILOT)):
+        choice['mode'] not in tuple(ControllerMode)):
       raise ValueError('Invalid controller selection choice')
   return document
 
@@ -245,6 +257,8 @@ def replace_mode(raw: bytes | None, CP, mode: ControllerMode, *, force_torque: b
   if type(force_torque) is not bool or choice_cp is None or policy_for(choice_cp) is None:
     raise ValueError('No calibrated torque controller for CarParams')
   mode = ControllerMode(mode)
+  if mode == ControllerMode.BRYAN and (not bryan_supported(CP) or force_torque):
+    raise ValueError('Bryan HDA II requires a supported HDA II torque vehicle')
   if CP.lateralTuning.which() == 'pid' and mode == ControllerMode.STARPILOT and not force_torque:
     raise ValueError('PID cars require an explicit torque controller choice')
   document = {'version': DOCUMENT_VERSION, 'vehicles': {}} if raw is None else parse_document(raw)
@@ -268,6 +282,8 @@ def selection_from_bytes(CP, raw: bytes | None) -> ControllerSelection:
     if choice is None or choice['brand'] != str(CP.brand):
       return default
     force_torque = choice.get('forceTorque', False)
+    if choice['mode'] == ControllerMode.BRYAN and (force_torque or not bryan_supported(CP)):
+      return ControllerSelection(default.mode, default.policy, 'invalid')
     choice_cp = torque_choice_cp(CP) if force_torque else CP
     policy = policy_for(choice_cp) if choice_cp is not None else None
     if policy is None and not (not force_torque and choice['mode'] == ControllerMode.STANDARD and torque_choice_cp(CP) is not None):
@@ -279,11 +295,14 @@ def selection_from_bytes(CP, raw: bytes | None) -> ControllerSelection:
 
 def read_selection(params, CP) -> ControllerSelection:
   """Read once at controls startup; a later settings write cannot change this controller."""
+  if bryan_supported(CP) and CP.lateralTuning.torque.bryanHdaII:
+    return ControllerSelection(ControllerMode.BRYAN, policy_for(CP), 'startup')
   if torque_choice_cp(CP) is None:
     return default_selection(CP)
   try:
     with Path(params.get_param_path(DOCUMENT_KEY)).open('rb') as source:
-      return selection_from_bytes(CP, source.read(MAX_DOCUMENT_BYTES + 1))
+      selected = selection_from_bytes(CP, source.read(MAX_DOCUMENT_BYTES + 1))
+      return default_selection(CP) if selected.mode == ControllerMode.BRYAN else selected
   except FileNotFoundError:
     return default_selection(CP)
   except OSError:

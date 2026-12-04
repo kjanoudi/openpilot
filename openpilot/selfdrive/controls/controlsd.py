@@ -61,7 +61,7 @@ from openpilot.starpilot.lateral.lane_runtime import LaneCenteringHost, runtime_
 from openpilot.starpilot.lateral.live_preferences import LiveSteeringPreferences
 from openpilot.starpilot.lateral.torque_runtime import TorqueHost, runtime_enabled as torque_runtime_enabled
 from openpilot.starpilot.feature_capabilities import lateral_supported
-from openpilot.starpilot.lateral.controller_selection import learning_allowed, read_selection
+from openpilot.starpilot.lateral.controller_selection import ControllerMode, learning_allowed, read_selection
 from openpilot.starpilot.lateral.gain_runtime import create_gain_owner
 from openpilot.starpilot.flm.global_runtime import GlobalRuntime
 from openpilot.starpilot.flm.evidence_hooks import control_message
@@ -191,7 +191,7 @@ class Controls:
     ) if lane_runtime_supported(self.CP) else None
     self.torque_host = (
       TorqueHost(self.params, self.CP, allow_learning=(self.torque_learning_allowed if self.lateral_controller_selection.policy is not None else None))
-      if torque_runtime_enabled(self.CP, self.params)
+      if self.lateral_controller_selection.mode != ControllerMode.BRYAN and torque_runtime_enabled(self.CP, self.params)
       else None
     )
     self.last_lane_centering_result: LaneCenteringResult | None = None
@@ -279,6 +279,9 @@ class Controls:
     return owner, status
 
   def _configure_manual_tune(self):
+    if self.lateral_controller_selection.mode == ControllerMode.BRYAN:
+      self.torque_learning_allowed = False
+      return None, 'fixed_profile'
     manual_effects, manual_status = None, 'not_configured'
     if self.CP.lateralTuning.which() == 'torque' and str(self.CP.steerControlType) == 'torque':
       from openpilot.starpilot.flm.manual_coordinates import load as load_manual_coordinates

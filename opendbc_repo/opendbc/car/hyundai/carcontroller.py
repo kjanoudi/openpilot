@@ -358,7 +358,7 @@ class CarController(CarControllerBase):
       icon = 2 if CC.enabled or CC.latActive else 3 if disengaging else 1
       if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
         damping = 0
-        if self.CP.carFingerprint == CAR.HYUNDAI_PALISADE_2023:
+        if self.CP.carFingerprint == CAR.HYUNDAI_PALISADE_2023 and self.CP.lateralTuning.torque.bryanHdaII:
           damping = 50 if CS.out.vEgo < 29.0576 else 85
         can_sends.append(hyundaican.create_blended_steering(self.packer, self.CAN, apply_torque, apply_steer_req, icon, damping))
         if _projection is not None:
