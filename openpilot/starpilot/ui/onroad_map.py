@@ -148,10 +148,13 @@ def line_strip(points: np.ndarray, offsets: np.ndarray, half_width: float, bound
     return np.empty((0, 2), np.float32)
   lengths = (ends - starts)[keep]
   line_offsets = np.concatenate(([0], np.cumsum(lengths)[:-1]))
-  index = np.arange(int(lengths.sum())) - np.repeat(line_offsets, lengths) + np.repeat(starts[keep], lengths)
-  p = points[index].astype(np.float32)
+  if keep.all():
+    p = points[starts[0]:ends[-1]].astype(np.float32, copy=False)
+  else:
+    index = np.arange(int(lengths.sum())) - np.repeat(line_offsets, lengths) + np.repeat(starts[keep], lengths)
+    p = points[index].astype(np.float32, copy=False)
   first = np.zeros(len(p), bool)
-  first[np.concatenate(([0], np.cumsum(lengths)[:-1]))] = True
+  first[line_offsets] = True
   last = np.roll(first, -1)
   last[-1] = True
 
@@ -179,8 +182,10 @@ def line_strip(points: np.ndarray, offsets: np.ndarray, half_width: float, bound
   strip[1::2] = p + offset
   # Repeat the last vertex of each line and the first of the next: two zero-area
   # triangles bridge the gap and keep every real triangle's winding.
+  if len(line_offsets) == 1:
+    return strip
   repeat = np.ones(len(strip), np.int64)
-  line_starts = np.flatnonzero(first) * 2
+  line_starts = line_offsets * 2
   repeat[line_starts[1:]] += 1
   repeat[line_starts[1:] - 1] += 1
   return np.repeat(strip, repeat, axis=0)
@@ -926,7 +931,8 @@ class MapOverlay:
       vec2, scalar = rl.ShaderUniformDataType.SHADER_UNIFORM_VEC2, rl.ShaderUniformDataType.SHADER_UNIFORM_FLOAT
       for name, value, kind in (("size", size, vec2), ("radius", radius, scalar), ("feather", feather, scalar), ("opacity", alpha, scalar)):
         rl.set_shader_value(self._shader, self._uniforms[name], value, kind)
-      rl.set_shader_value_texture(self._shader, self._uniforms["guidance"], self._guidance.texture)
+      if self._guidance is not None:
+        rl.set_shader_value_texture(self._shader, self._uniforms["guidance"], self._guidance.texture)
       rl.draw_texture_pro(self._widget.texture, rl.Rectangle(0, 0, width, height), rect, rl.Vector2(0, 0), 0, rl.WHITE)
     finally:
       rl.end_shader_mode()
@@ -951,22 +957,25 @@ class MapOverlay:
 
   def _draw_road_name(self, rect: rl.Rectangle) -> None:
     """Draw the current road below the car, independent of map opacity."""
+    fonts = self.fonts
+    if fonts is None:
+      return
     from openpilot.starpilot.ui.presentation import FontRole
     size = max(18, round(min(rect.width, rect.height) * 0.075))
     limit = rect.width * 0.8 - size
     key = (self._name, size, round(limit))
     if self._name_layout is None or self._name_layout[0] != key:
       text = self._name
-      while len(text) > 3 and self.fonts.measure(text, FontRole.MEDIUM, size).width > limit:
+      while len(text) > 3 and fonts.measure(text, FontRole.MEDIUM, size).width > limit:
         text = text[:-4] + "..." if text.endswith("...") else text[:-1] + "..."
-      self._name_layout = key, text, self.fonts.measure(text, FontRole.MEDIUM, size).width
+      self._name_layout = key, text, fonts.measure(text, FontRole.MEDIUM, size).width
     _, text, text_width = self._name_layout
     pad = size * 0.55
     pill = rl.Rectangle(rect.x + (rect.width - text_width) / 2 - pad, rect.y + rect.height * CAR_ANCHOR + 38,
                         text_width + pad * 2, size * 1.55)
     rl.draw_rectangle_rounded(pill, 0.5, 8, rl.Color(15, 13, 23, 255))
     rl.draw_rectangle_rounded_lines_ex(pill, 0.5, 8, 1.5, rl.Color(150, 140, 200, 255))
-    self.fonts.draw(text, FontRole.MEDIUM, size, pill.x + pad, pill.y + size * 0.27, rl.Color(240, 242, 250, 255))
+    fonts.draw(text, FontRole.MEDIUM, size, pill.x + pad, pill.y + size * 0.27, rl.Color(240, 242, 250, 255))
 
   def _draw_attribution(self, rect: rl.Rectangle) -> None:
     """Google's name and data credit along the bottom edge, solid whatever the map's opacity."""

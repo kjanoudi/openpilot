@@ -168,6 +168,8 @@ def bolt_pedal_fraction(accel: float, speed: float, paddle_pressed: bool) -> flo
                     1.44, 1.44, 1.45, 1.45])
   gain *= np.interp(speed, [0.0, 2.0, 4.0, 5.5, 8.0, 12.0], [0.92, 0.92, 0.93, 0.94, 0.96, 1.0])
   accel_gain = np.interp(speed, [0.0, 3.0, 8.0, 20.0], [0.47, 0.52, 0.57, 0.61])
+  # Speed-dependent pedal offset adapted from the Chevrolet Bolt EV tune measured by geniuth and jc01rho.
+  # https://github.com/geniuth2/openpilot/commit/baff2e88ec9872db757cb29d150f2bd821c7016c
   offset = np.interp(speed, [0.0, 1.0, 3.0, 6.0, 15.0, 30.0], [0.085, 0.11, 0.17, 0.23, 0.235, 0.23])
   accel = 0.0 if abs(accel) < 0.04 else accel
   scale = np.interp(abs(accel), [0.0, 0.35, 0.8, 1.5, 2.5],
@@ -436,7 +438,10 @@ class CarController(CarControllerBase):
     press_frames += boost
     release_frames += boost
 
-    if self.bolt_regen_hold or commanded_accel <= press_cmd or measured_accel <= press_measured:
+    # Existing deceleration during a gentle low-speed approach is not a request for more regen.
+    gentle_pedal_stop = (2.68 < speed <= 4.0 and commanded_accel > -0.40 and self.maneuver_paddle_mode == "auto" and
+                         self.CP.carFingerprint in NO_ACC_BOLT_CAR and is_bolt_pedal_profile(self.CP))
+    if self.bolt_regen_hold or commanded_accel <= press_cmd or (measured_accel <= press_measured and not gentle_pedal_stop):
       self.regen_press_count += 1
     else:
       self.regen_press_count = max(self.regen_press_count - 1, 0)
@@ -568,7 +573,8 @@ class CarController(CarControllerBase):
         can_sends.append(gmcan.create_pedal_command(self.packer_pt, 0., pending[0][4] & 0xF))
         self.bolt_pedal_last_command = None
 
-    cc_gateway = self.CP.carFingerprint in CC_GATEWAY_STOCK_CAR or self.volt_cc_profile
+    volt_camera_cc = self.CP.carFingerprint == CAR.CHEVROLET_VOLT_CAMERA_CC
+    cc_gateway = self.CP.carFingerprint in CC_GATEWAY_STOCK_CAR or self.volt_cc_profile or volt_camera_cc
     stock_cruise_fresh = (not cc_gateway or
                           (CS.cc_gateway_cruise_ts_nanos > 0 and
                            0 <= now_nanos - CS.cc_gateway_cruise_ts_nanos <= CC_GATEWAY_CRUISE_TIMEOUT_NS))
@@ -576,6 +582,11 @@ class CarController(CarControllerBase):
                          (stock_cruise_fresh and CS.out.cruiseState.available and CS.out.cruiseState.enabled and
                           not CS.out.brakePressed and not CS.out.gasPressed))
     aol_lateral = aol_lateral_request(self.CP, CC)
+    if volt_camera_cc:
+      stock_steer_ready = (stock_cruise_fresh and CS.out.canValid and not CS.out.canTimeout and
+                           CS.out.cruiseState.available and volt_cc_forward_gear(CS.out.gearShifter) and
+                           (aol_lateral or CS.out.cruiseState.enabled and not
+                            (CS.out.brakePressed or CS.out.gasPressed or CS.out.regenBraking)))
     if self.hybrid_profile is not None:
       stock_steer_ready = hybrid_lateral_ready(CS, now_nanos) and (aol_lateral or
                            CS.out.cruiseState.enabled and not CS.out.brakePressed and not CS.out.gasPressed)
@@ -680,7 +691,7 @@ class CarController(CarControllerBase):
       # Initialize ASCMLKASteeringCmd counter using the camera until we get a msg on the bus
       if (CS.loopback_lka_steering_cmd_ts_nanos == 0 and not self.bolt_steering_receipt_seeded and
           not self.bolt_pedal_removed and not (self.hybrid_profile is not None and self.hybrid_profile.removed)):
-        self.lka_steering_cmd_counter = CS.pt_lka_steering_cmd_counter + 1
+        self.lka_steering_cmd_counter = (CS.cam_lka_steering_cmd_counter if volt_camera_cc else CS.pt_lka_steering_cmd_counter) + 1
 
       if lat_active and not (self.ordinary_cc_profile and CC.enabled and not CS.out.cruiseState.enabled and not aol_lateral):
         new_torque = int(round(actuators.torque * self.params.STEER_MAX))
@@ -1230,7 +1241,7 @@ class CarController(CarControllerBase):
       # While car is braking, cancel button causes ECM to enter a soft disable state with a fault status.
       # A delayed cancellation allows camera to cancel and avoids a fault when user depresses brake quickly
       cancel_requested = CC.cruiseControl.cancel
-      if (is_silverado_cc_stock_profile(self.CP) or is_ordinary_cc_stock_profile(self.CP)):
+      if is_silverado_cc_stock_profile(self.CP) or is_ordinary_cc_stock_profile(self.CP) or volt_camera_cc:
         cancel_requested = cancel_requested and stock_cruise_fresh and CS.out.cruiseState.available and CS.out.cruiseState.enabled
       self.cancel_counter = self.cancel_counter + 1 if cancel_requested else 0
 

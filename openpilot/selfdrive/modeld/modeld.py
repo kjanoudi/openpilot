@@ -12,7 +12,13 @@ from openpilot.starpilot.models.runtime_bridge.runtime import prepare as prepare
 prepare_model_runtime('driving')
 from tinygrad.device import Buffer, Device
 from tinygrad.dtype import DType, dtypes
-from tinygrad.engine.realize import lower_and_compile
+if selected_legacy():
+  if TYPE_CHECKING:
+    from tinygrad_model_runtime.legacy9d.tinygrad_repo.tinygrad.engine.realize import lower_and_compile
+  else:
+    from tinygrad.engine.realize import lower_and_compile
+else:
+  from tinygrad.codegen.compile import lower_and_compile
 from tinygrad.tensor import Tensor
 from tinygrad.helpers import all_int, round_up
 from tinygrad.uop.ops import UOp
@@ -50,17 +56,20 @@ from openpilot.starpilot.lateral.lane_change_status_wire import (
 from openpilot.starpilot.models.receipt import ModelReceiptOwner
 from openpilot.starpilot.car.volkswagen.model_smoothing import seconds as volkswagen_smoothing
 from openpilot.starpilot.car.hyundai.model_smoothing import seconds as kona_smoothing
+from openpilot.starpilot.car.gm.model_smoothing import seconds as bolt_smoothing
 from openpilot.starpilot.models.status import ModelVariant
 from openpilot.starpilot.models.startup import report_load_timeout, wait_for_chestnut_power
 from openpilot.starpilot.models.recovery import STARTUP_FALLBACK_EXIT
 from openpilot.starpilot.navigation.intent import TurnIntent, matching_turn_signal
 from openpilot.starpilot.models.catalog import BUNDLED_CURRENT, BY_ID, DEFAULT_SMALL, DEFAULT_SMALL_SHA256
 from openpilot.starpilot.models.runner import CatalogModelState, load_verified_model
+from openpilot.starpilot.models.chronos import ChronosModelState, light_warp_matrix
 from openpilot.starpilot.models import jetlink_adapter
 import uuid
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
+from openpilot.selfdrive.modeld.loop_timing import ModelLoopTiming
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS, ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, modeld_pkl_path, load_oob, wait_for_chestnut
 
@@ -173,8 +182,16 @@ def input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int
 
 def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
   from tinygrad.engine.jit import CapturedJit
-  from tinygrad.engine.realize import compile_linear
-  jit = CapturedJit(tensor, compile_linear(tensor.schedule_linear()), [], [])
+  if selected_legacy():
+    if TYPE_CHECKING:
+      from tinygrad_model_runtime.legacy9d.tinygrad_repo.tinygrad.engine.jit import CapturedJit
+      from tinygrad_model_runtime.legacy9d.tinygrad_repo.tinygrad.engine.realize import compile_linear
+    else:
+      from tinygrad.engine.realize import compile_linear
+    jit = CapturedJit(tensor, compile_linear(tensor.schedule_linear()), [], [])
+  else:
+    fn, externs = Tensor.export(tensor)
+    jit = CapturedJit(tensor, Tensor.compile(fn), externs, [], [], {})
   return lambda: jit([], {})
 
 
@@ -376,6 +393,7 @@ def main(demo=False):
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
   kona_tau = kona_smoothing(CP)
+  bolt_tau = bolt_smoothing(CP)
 
   st = time.monotonic()
   cloudlog.warning("loading model")
@@ -514,7 +532,9 @@ def main(demo=False):
 
   lane_preferences = LiveLaneChangePolicy(params, now_ns=time.monotonic_ns())
   saved_lane_policy = lane_preferences.applied
-  auto_vehicle_capable = steering_capable(CP)
+  from opendbc.car.hyundai.values import niro_hda2_alpha_disables_bsm
+  lane_change_available = not niro_hda2_alpha_disables_bsm(CP)
+  auto_vehicle_capable = lane_change_available and steering_capable(CP)
   runtime_lane_policy = session_policy(saved_lane_policy, auto_vehicle_capable)
   initial_mono_ns, initial_boot_ns, initial_skew_ns = paired_clocks_ns()
   lane_clock_guard = ClockEpochGuard(initial_mono_ns, initial_boot_ns, initial_skew_ns)
@@ -522,8 +542,10 @@ def main(demo=False):
   navigation_turn = TurnIntent(params, CP)
   lane_status_session = uuid.uuid4().hex
   lane_status_sequence = 0
+  loop_timing = ModelLoopTiming(cloudlog.event)
 
   while True:
+    loop_started = time.perf_counter()
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
     while meta_main.timestamp_sof < meta_extra.timestamp_sof + 25000000:
       buf_main = vipc_client_main.recv()
@@ -556,17 +578,20 @@ def main(demo=False):
       buf_extra = buf_main
       meta_extra = meta_main
 
+    received = time.perf_counter()
     sm.update(0)
     turn_models = (model.lateral, model.longitudinal) if isinstance(model, LaboratoryPair) else (model,)
     turn_supported = all(state.npy.get('desire') is not None and state.npy['desire'].shape[-1] == 8 for state in turn_models)
     desire = navigation_turn.select(sm, time.monotonic_ns(), DH.desire,
-                                     supported=turn_supported, model_stop=bool(prev_action.shouldStop))
+                                     supported=turn_supported, model_stop=bool(prev_action.shouldStop),
+                                     waiting_for_lane=DH.waiting_for_lane(sm["carState"]))
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
     volkswagen_tau = volkswagen_smoothing(CP, receipt_owner.load)
-    lat_delay = sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS + subaru_tau + volkswagen_tau + kona_tau
+    steering_smoothing = subaru_tau + volkswagen_tau + kona_tau + bolt_tau
+    lat_delay = sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS + steering_smoothing
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
@@ -575,6 +600,9 @@ def main(demo=False):
       has_wide_camera = use_extra_client or main_wide_camera
       extra_intrinsics = dc.wide_road.intrinsics if has_wide_camera else dc.narrow_road.intrinsics
       model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
+      for running in (model, small_model):
+        if isinstance(running, ChronosModelState):
+          running.light_transform = light_warp_matrix(device_from_calib_euler, main_intrinsics)
       extrinsics_calibration_seen = True
 
     traffic_convention = np.zeros(2)
@@ -616,6 +644,7 @@ def main(demo=False):
 
     model.lat_delay = lat_delay
     model.frame_drop_ratio = frame_drop_ratio
+    inference_cpu_start = time.thread_time()
     mt1 = time.perf_counter()
     try:
       send_chestnut = (chestnut_state is not None and
@@ -642,6 +671,7 @@ def main(demo=False):
       run_count = 0
       model_output = None
     mt2 = time.perf_counter()
+    inference_cpu = time.thread_time() - inference_cpu_start
     model_execution_time = mt2 - mt1
     if model is jetlink_model and HOOKS.handed_over(model):
       frame_dropped_filter.x = 0.
@@ -652,7 +682,8 @@ def main(demo=False):
         receipt_owner.loaded(small_prepared, ModelVariant.SMALL, model_id=small_model.model_id)
       cloudlog.event("jetlinkHandover", state=HOOKS.state(model), handovers=model.handovers)
 
-    if model_output is not None and vipc_dropped_frames == 0:
+    published = model_output is not None and vipc_dropped_frames == 0
+    if published:
       modelv2_send = messaging.new_message('modelV2')
       drivingdata_send = messaging.new_message('drivingModelData')
       posenet_send = messaging.new_message('cameraOdometry')
@@ -662,7 +693,7 @@ def main(demo=False):
         action = laboratory_action
       else:
         action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
-      filter_action(action, prev_action, v_ego, subaru_tau + volkswagen_tau + kona_tau)
+      filter_action(action, prev_action, v_ego, steering_smoothing)
       prev_action = action
       fill_model_msg(modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
@@ -688,10 +719,10 @@ def main(demo=False):
                                                   navigation_turn.automatic_turn_enabled),
         clock_skew_ns=clock_skew_ns, lane_change_state=DH.lane_change_state)
       engaged = bool(sm['carControl'].latActive)
-      DH.update(car_state, sm['carControl'].latActive, lane_change_prob,
+      DH.update(car_state, lane_change_available and sm['carControl'].latActive, lane_change_prob,
                 auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
                   openpilot_longitudinal=bool(CP.openpilotLongitudinalControl), now_mono_ns=mono_now_ns),
-                navigation_turn=signal_turn or matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled))
+                navigation_turn=signal_turn, route_turn=matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled))
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
@@ -719,6 +750,9 @@ def main(demo=False):
         pm.send('laneChangeAssistWire', lane_status_msg)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
+    loop_timing.observe(meta_main.frame_id, meta_extra.frame_id, meta_main.timestamp_eof, vipc_dropped_frames,
+                        published, loop_started, received, mt1, mt2, time.perf_counter(), inference_cpu,
+                        warmed_up=run_count > 10)
     last_vipc_frame_id = meta_main.frame_id
 
 if __name__ == "__main__":

@@ -85,6 +85,8 @@ class BluePilotInputs:
     self.cp = cp
     self.controller_choice = FordController.BLUEPILOT_CURVATURE
     self.current_inputs_valid = False
+    self._model_packet = None
+    self._model_arrays: dict[str, list[float]] = {}
     self.sm = messaging.SubMaster(["modelV2", "vehicleParameters", "lateralDelay"])
     self.frames = 0
     self.settings = []
@@ -131,15 +133,22 @@ class BluePilotInputs:
                     len(md.laneLines) >= 3 and len(md.laneLineProbs) >= 3 and len(md.laneLineStds) >= 3)
     self.current_inputs_valid = bool(li.valid and self.sm.all_checks(["modelV2", "vehicleParameters"]))
     if li.valid:
-      li.pathYawRate = list(md.orientationRate.z)
-      li.pathX = list(md.position.x)
-      li.pathY = list(md.position.y)
-      li.laneLineLeftX = list(md.laneLines[1].x)
-      li.laneLineLeftY = list(md.laneLines[1].y)
-      li.laneLineRightX = list(md.laneLines[2].x)
-      li.laneLineRightY = list(md.laneLines[2].y)
-      li.laneLineProbs = list(md.laneLineProbs)
-      li.laneLineStds = list(md.laneLineStds)
+      if md is not self._model_packet:
+        left, right = md.laneLines[1], md.laneLines[2]
+        self._model_arrays = {
+          "pathYawRate": list(md.orientationRate.z),
+          "pathX": list(md.position.x),
+          "pathY": list(md.position.y),
+          "laneLineLeftX": list(left.x),
+          "laneLineLeftY": list(left.y),
+          "laneLineRightX": list(right.x),
+          "laneLineRightY": list(right.y),
+          "laneLineProbs": list(md.laneLineProbs),
+          "laneLineStds": list(md.laneLineStds),
+        }
+        self._model_packet = md
+      for name, values in self._model_arrays.items():
+        setattr(li, name, values.copy())
       li.laneChangeState = int(md.meta.laneChangeState.raw)
       li.laneChangeDirection = int(md.meta.laneChangeDirection.raw)
       li.steerRatio = vp.steerRatio
@@ -218,18 +227,18 @@ class FordBluePilotController(BluePilotLateral):
       self.shared.human_turn_detector.reset()
       self.starpilot_controller = self.angle if selected else None
     self.starpilot_selected = selected
-    self.starpilot_frame_valid = bool(frame_inputs.lateralInputs.valid and lateral_inputs_complete(frame_inputs.lateralInputs) and
-                                      getattr(self.inputs_source, "current_inputs_valid", False))
+    self.starpilot_frame_valid = bool(selected and getattr(self.inputs_source, "current_inputs_valid", False) and
+                                      frame_inputs.lateralInputs.valid and lateral_inputs_complete(frame_inputs.lateralInputs))
     return super().update(frame_inputs, frame)
 
   def step_lateral(self, CC, CS, actuators, apply_curvature_last):
     measured = self.inputs.get_current_curvature(CS)
     self.last_measured_curvature = measured if math.isfinite(measured) else 0.0
     self.lateral_active = bool(CC.latActive)
-    if self.starpilot_selected and (not self.starpilot_frame_valid or not self.angle.inputs_valid(CS, actuators)):
-      CC = structs.CarControl.new_message(latActive=False)
     if self.starpilot_selected:
       angle = cast("StarPilotFordController", self.angle)
+      if not self.starpilot_frame_valid or not angle.inputs_valid(CS, actuators):
+        CC = structs.CarControl.new_message(latActive=False)
       angle.native_curvature_bounds = None
       if self.measured_seen and CS.out.vEgoRaw > 10.:
         if self.native_pinion_model is not None:

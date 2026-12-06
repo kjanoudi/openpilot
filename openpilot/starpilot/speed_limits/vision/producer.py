@@ -99,6 +99,8 @@ def _camera_buffer(client):
 
 
 def _convert_camera_buffer(info) -> tuple[np.ndarray, int, int] | None:
+  if cv2 is None:
+    return None
   buffer, eof_boot_ns, frame_id, stride, width, height, uv_offset = info
   # VisionBuf borrows client-owned shared memory. Copy before another receive
   # or reconnect; only the owned array is used for conversion and inference.
@@ -108,8 +110,7 @@ def _convert_camera_buffer(info) -> tuple[np.ndarray, int, int] | None:
     return None
   y = raw[:stride * height].reshape((height, stride))[:, :width]
   uv = raw[uv_offset:required].reshape((height // 2, stride))[:, :width]
-  nv12 = np.concatenate((y, uv), axis=0)
-  frame = cv2.cvtColor(nv12, cv2.COLOR_YUV2BGR_NV12)
+  frame = cv2.cvtColorTwoPlane(y, uv.reshape(height // 2, width // 2, 2), cv2.COLOR_YUV2BGR_NV12)
   return frame, eof_boot_ns, frame_id
 
 

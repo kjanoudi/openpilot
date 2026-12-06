@@ -291,6 +291,7 @@ enum class SafetyModel_95551e5b1edaf451: uint16_t {
   BMW,
   MG,
   TESLA_PREAP,
+  LEAPMOTOR,
 };
 CAPNP_DECLARE_ENUM(SafetyModel, 95551e5b1edaf451);
 CAPNP_DECLARE_SCHEMA(d661512be2def77f);
@@ -3878,6 +3879,8 @@ public:
 
   inline float getLatAccelOffset() const;
 
+  inline bool getBryanHdaII() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -3920,6 +3923,9 @@ public:
 
   inline float getLatAccelOffset();
   inline void setLatAccelOffset(float value);
+
+  inline bool getBryanHdaII();
+  inline void setBryanHdaII(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -8912,6 +8918,20 @@ inline float CarParams::LateralTorqueTuning::Builder::getLatAccelOffset() {
 inline void CarParams::LateralTorqueTuning::Builder::setLatAccelOffset(float value) {
   _builder.setDataField<float>(
       ::capnp::bounded<7>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool CarParams::LateralTorqueTuning::Reader::getBryanHdaII() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline bool CarParams::LateralTorqueTuning::Builder::getBryanHdaII() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void CarParams::LateralTorqueTuning::Builder::setBryanHdaII(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
 }
 
 inline bool CarParams::LateralTorqueTuning::Deprecated::Reader::getUseSteeringAngle() const {

@@ -49,6 +49,17 @@ class ET:
 EVENT_NAME = {v: k for k, v in EventName.schema.enumerants.items()}
 
 
+def parked_cruise_shutdown(CS, sm, now: float, *, enabled: bool, active: bool) -> bool:
+  if enabled or active or CS.gearShifter != 'park' or not CS.standstill or CS.cruiseState.enabled:
+    return False
+  if not all(sm.seen[s] and sm.valid[s] and sm.alive[s] and 0 <= now - sm.recv_time[s] <= .25
+             for s in ('deviceState', 'pandaStates')):
+    return False
+  pandas = sm['pandaStates']
+  return (not sm['deviceState'].started and len(pandas) > 0 and
+          all(not p.ignitionLine and not p.ignitionCan and not p.controlsAllowed and not len(p.faults) for p in pandas))
+
+
 class Events:
   def __init__(self, event_rules: dict | None = None):
     self.event_rules = EVENTS | event_rules if event_rules else EVENTS
@@ -235,6 +246,15 @@ def user_soft_disable_alert(alert_text_2: str) -> AlertCallbackType:
       return ImmediateDisableAlert(alert_text_2)
     return UserSoftDisableAlert(alert_text_2)
   return func
+
+def temporary_steering_advisory(CP, CS, sm, metric, soft_disable_time, personality) -> Alert:
+  from opendbc.car.mazda.stock_aol import qualified as mazda_aol_qualified
+
+  mazda_aol = mazda_aol_qualified(CP, marked_only=True)
+  return Alert("Steering Assist Temporarily Unavailable", "", AlertStatus.userPrompt, AlertSize.small,
+               Priority.LOW, VisualAlert.none if mazda_aol else VisualAlert.steerRequired,
+               AudibleAlert.none if mazda_aol else AudibleAlert.prompt, 1.8)
+
 
 def startup_master_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   branch = get_short_branch()  # Ensure get_short_branch is cached to avoid lags on startup
@@ -511,11 +531,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # ********** events only containing alerts that display while engaged **********
 
   EventName.steerTempUnavailableSilent: {
-    ET.WARNING: Alert(
-      "Steering Assist Temporarily Unavailable",
-      "",
-      AlertStatus.userPrompt, AlertSize.small,
-      Priority.LOW, VisualAlert.steerRequired, AudibleAlert.prompt, 1.8),
+    ET.WARNING: temporary_steering_advisory,
   },
 
   EventName.driverDistracted1: {
