@@ -90,6 +90,8 @@ def manager_init() -> None:
 
   # Initialize absent settings only. Typed reads can return None for malformed
   # saved data; replacing it here would bypass feature validation and recovery.
+  if not PC and build_metadata.channel == "telluride-daw-testing" and not os.path.lexists(params.get_param_path("LaneCentering")):
+    params.put_bool("LaneCentering", True, block=True)
   for k in params.all_keys():
     if k == b"LKASButtonControl":
       continue  # Card enrolls the vehicle-specific default after identification.
